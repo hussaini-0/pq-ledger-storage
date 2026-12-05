@@ -26,9 +26,11 @@ signed transactions:
    - spread: transactions are issued in rounds; in each round every user sends
              one transaction, in random order (a key rarely repeats in a block).
 
+Settings are read from configs/experiment.json; command-line options override them.
+
 Usage:
-    python ledger_experiment.py                  # full run
-    python ledger_experiment.py --n-tx 1000 --trials 1 --out results_test
+    python src/ledger_experiment.py              # full run
+    python src/ledger_experiment.py --n-tx 1000 --trials 1 --out results_test
 """
 import argparse
 import csv
@@ -48,10 +50,13 @@ import coincurve
 import oqs
 import zstandard
 
-SCHEMES = ["ECDSA-secp256k1", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "Falcon-512", "Falcon-1024"]
-REUSE_LEVELS = [1, 10, 100]
+ROOT = Path(__file__).resolve().parent.parent
+CONFIG = json.loads((ROOT / "configs" / "experiment.json").read_text(encoding="utf-8"))
+
+SCHEMES = CONFIG["schemes"]
+REUSE_LEVELS = CONFIG["reuse"]
 MODES = ["direct", "registry"]
-ORDERS = ["random", "spread"]
+ORDERS = CONFIG["orders"]
 
 # Transaction body (the signed part), 84 bytes:
 # version u32 | prev_txid 32 | prev_vout u32 | value u64 | recipient 32 | locktime u32
@@ -63,9 +68,9 @@ HEADER_LEN = struct.calcsize(HEADER_FMT)
 KEY_ID_FMT = "<I"  # 4-byte registry key identifier
 KEY_ID_LEN = struct.calcsize(KEY_ID_FMT)
 
-ZLIB_LEVEL = 9
-LZMA_PRESET = 6
-ZSTD_LEVEL = 19
+ZLIB_LEVEL = CONFIG["zlib_level"]
+LZMA_PRESET = CONFIG["lzma_preset"]
+ZSTD_LEVEL = CONFIG["zstd_level"]
 
 
 # ---------------------------------------------------------------- encoding helpers
@@ -337,21 +342,60 @@ def write_csv(path: Path, rows: list[dict]) -> None:
         writer.writerows(rows)
 
 
+SPLITS = {  # file name -> (ledger type, compressed?)
+    "baseline.csv": ("direct", False),
+    "registry.csv": ("registry", False),
+    "compression.csv": ("direct", True),
+    "combined.csv": ("registry", True),
+}
+
+
+def write_splits(out: Path, summary_rows: list[dict]) -> None:
+    """Split the summary into baseline, registry, compression and combined result files."""
+    for name, (mode, compressed) in SPLITS.items():
+        rows = [r for r in summary_rows if r["mode"] == mode and (r["compression"] != "none") == compressed]
+        write_csv(out / name, rows)
+
+
+def write_verification_log(path: Path, raw_rows: list[dict]) -> None:
+    """One line per ledger: how many signatures were verified when the ledger was parsed back."""
+    lines = ["# Signature verification per ledger (column verified_tx of results/raw_runs.csv).",
+             "# Each ledger was parsed back and every signature verified against its transaction body."]
+    for r in raw_rows:
+        ok = int(r["verified_tx"]) == int(r["n_tx"])
+        lines.append(f"{'ok  ' if ok else 'FAIL'} trial {r['trial']} {r['scheme']:<16} reuse {int(r['reuse']):>3} "
+                     f"{r['order']:<6} {r['mode']:<8} verified {int(r['verified_tx']):,}/{int(r['n_tx']):,}")
+    total = sum(int(r["verified_tx"]) for r in raw_rows)
+    n_ok = sum(int(r["verified_tx"]) == int(r["n_tx"]) for r in raw_rows)
+    lines.append(f"{n_ok}/{len(raw_rows)} ledgers fully verified, {total:,} signatures in total")
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--n-tx", type=int, default=10_000, help="transactions per ledger")
-    p.add_argument("--block-size", type=int, default=100, help="transactions per block")
-    p.add_argument("--trials", type=int, default=3)
-    p.add_argument("--seed", default="pq-ledger")
+    p.add_argument("--n-tx", type=int, default=CONFIG["n_tx"], help="transactions per ledger")
+    p.add_argument("--block-size", type=int, default=CONFIG["block_size"], help="transactions per block")
+    p.add_argument("--trials", type=int, default=CONFIG["trials"])
+    p.add_argument("--seed", default=CONFIG["seed"])
     p.add_argument("--schemes", nargs="+", default=SCHEMES)
     p.add_argument("--reuse", nargs="+", type=int, default=REUSE_LEVELS)
     p.add_argument("--orders", nargs="+", choices=ORDERS, default=ORDERS)
-    p.add_argument("--out", default="results")
+    p.add_argument("--out", default=str(ROOT / "results"))
+    p.add_argument("--split-only", action="store_true",
+                   help="only re-create the split result files from an existing summary.csv")
     args = p.parse_args()
     if any(args.n_tx % k for k in args.reuse):
         sys.exit("--n-tx must be divisible by every reuse level")
 
     out = Path(args.out)
+    # the main results go with logs/; any other output folder keeps its log next to its results
+    log_path = (ROOT / "logs" if out.resolve() == (ROOT / "results").resolve() else out) / "signature_verification.log"
+    if args.split_only:
+        write_splits(out, list(csv.DictReader((out / "summary.csv").open(encoding="utf-8"))))
+        write_verification_log(log_path, list(csv.DictReader((out / "raw_runs.csv").open(encoding="utf-8"))))
+        print("split files and verification log written")
+        return
     out.mkdir(exist_ok=True)
     env = {"python": sys.version.split()[0], "platform": platform.platform(),
            "liboqs": oqs.oqs_version(), "liboqs_python": oqs.oqs_python_version(),
@@ -363,7 +407,10 @@ def main():
     t0 = time.perf_counter()
     rows = run(args)
     write_csv(out / "raw_runs.csv", rows)
-    write_csv(out / "summary.csv", summarize(rows))
+    summary = summarize(rows)
+    write_csv(out / "summary.csv", summary)
+    write_splits(out, summary)
+    write_verification_log(log_path, rows)
     print(f"done in {time.perf_counter() - t0:.0f} s -> {out.resolve()}")
 
 

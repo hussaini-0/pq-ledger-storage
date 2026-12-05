@@ -1,0 +1,5 @@
+.venv/
+liboqs-src/
+__pycache__/
+*.pyc
+results_test/
