@@ -1,0 +1,32 @@
+{
+  "python": "3.13.3",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "liboqs": "0.16.0",
+  "liboqs_python": "0.16.0.2",
+  "coincurve": "21.0.0",
+  "zstandard": "0.23.0",
+  "zlib_level": 9,
+  "lzma_preset": 6,
+  "zstd_level": 19,
+  "n_tx": 10000,
+  "block_size": 100,
+  "trials": 3,
+  "seed": "pq-ledger",
+  "schemes": [
+    "ECDSA-secp256k1",
+    "ML-DSA-44",
+    "ML-DSA-65",
+    "ML-DSA-87",
+    "Falcon-512",
+    "Falcon-1024"
+  ],
+  "reuse": [
+    1,
+    10,
+    100
+  ],
+  "orders": [
+    "random",
+    "spread"
+  ]
+}

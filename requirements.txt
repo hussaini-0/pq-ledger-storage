@@ -1,0 +1,4 @@
+﻿cmake==4.5.1
+coincurve==21.0.0
+liboqs-python==0.16.0.2
+zstandard==0.23.0
